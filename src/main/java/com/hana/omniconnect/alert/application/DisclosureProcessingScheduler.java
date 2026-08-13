@@ -2,6 +2,9 @@ package com.hana.omniconnect.alert.application;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Qualifier;
+import org.springframework.core.task.TaskExecutor;
+import org.springframework.core.task.TaskRejectedException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -10,9 +13,13 @@ public class DisclosureProcessingScheduler {
 
     private static final Logger log = LoggerFactory.getLogger(DisclosureProcessingScheduler.class);
     private final DisclosureProcessingService processingService;
+    private final TaskExecutor processingExecutor;
 
-    public DisclosureProcessingScheduler(DisclosureProcessingService processingService) {
+    public DisclosureProcessingScheduler(
+            DisclosureProcessingService processingService,
+            @Qualifier("qwenProcessingExecutor") TaskExecutor processingExecutor) {
         this.processingService = processingService;
+        this.processingExecutor = processingExecutor;
     }
 
     @Scheduled(
@@ -20,6 +27,14 @@ public class DisclosureProcessingScheduler {
             initialDelay = 30_000,
             scheduler = "disclosureTaskScheduler")
     public void processNextDisclosure() {
+        try {
+            processingExecutor.execute(this::processSafely);
+        } catch (TaskRejectedException exception) {
+            log.debug("Qwen processing worker is busy");
+        }
+    }
+
+    private void processSafely() {
         try {
             processingService.processNext();
         } catch (RuntimeException exception) {

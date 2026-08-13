@@ -29,6 +29,7 @@ import com.hana.omniconnect.alert.domain.AlertSummaryLines;
 import com.hana.omniconnect.alert.application.ArticleTranslationResult;
 import com.hana.omniconnect.alert.application.EnglishNewsQualityGate;
 import com.hana.omniconnect.alert.application.KoreanMarketGlossaryTermExtractor;
+import com.hana.omniconnect.alert.application.ProcessingFailurePolicy;
 import com.hana.omniconnect.config.MarketNewsCollectionProperties;
 import com.hana.omniconnect.market.application.StockMasterRepository;
 import com.hana.omniconnect.market.domain.StockSummary;
@@ -50,11 +51,15 @@ public class MarketNewsCollectionService {
     private static final int NAVER_MARKET_NEWS_FETCH_MULTIPLIER = 5;
     private static final int NAVER_MARKET_NEWS_MAX_DISPLAY = 100;
     private static final int MAX_NEW_MARKET_NEWS_PER_RUN = 100;
+    private static final int MAX_QUEUED_MARKET_NEWS_PER_RUN = 20;
     private static final Duration INCREMENTAL_COLLECTION_OVERLAP = Duration.ofHours(24);
+    private static final Duration PROCESSING_LEASE = Duration.ofMinutes(45);
+    private static final long[] RETRY_MINUTES = {1, 2, 5, 10};
 
     private final NaverNewsClient naverNewsClient;
     private final OriginalArticleClient originalArticleClient;
     private final MarketNewsEventRepository marketNewsEventRepository;
+    private final MarketNewsProcessingRepository marketNewsProcessingRepository;
     private final MarketNewsCollectionProperties properties;
     private final HannahAiAnalysisClient hannahAiAnalysisClient;
     private final StockMasterRepository stockMasterRepository;
@@ -67,6 +72,7 @@ public class MarketNewsCollectionService {
             NaverNewsClient naverNewsClient,
             OriginalArticleClient originalArticleClient,
             MarketNewsEventRepository marketNewsEventRepository,
+            MarketNewsProcessingRepository marketNewsProcessingRepository,
             MarketNewsCollectionProperties properties,
             HannahAiAnalysisClient hannahAiAnalysisClient,
             StockMasterRepository stockMasterRepository) {
@@ -74,6 +80,7 @@ public class MarketNewsCollectionService {
                 naverNewsClient,
                 originalArticleClient,
                 marketNewsEventRepository,
+                marketNewsProcessingRepository,
                 properties,
                 hannahAiAnalysisClient,
                 stockMasterRepository,
@@ -84,6 +91,7 @@ public class MarketNewsCollectionService {
             NaverNewsClient naverNewsClient,
             OriginalArticleClient originalArticleClient,
             MarketNewsEventRepository marketNewsEventRepository,
+            MarketNewsProcessingRepository marketNewsProcessingRepository,
             MarketNewsCollectionProperties properties,
             HannahAiAnalysisClient hannahAiAnalysisClient,
             StockMasterRepository stockMasterRepository,
@@ -91,6 +99,7 @@ public class MarketNewsCollectionService {
         this.naverNewsClient = naverNewsClient;
         this.originalArticleClient = originalArticleClient;
         this.marketNewsEventRepository = marketNewsEventRepository;
+        this.marketNewsProcessingRepository = marketNewsProcessingRepository;
         this.properties = properties;
         this.hannahAiAnalysisClient = hannahAiAnalysisClient;
         this.stockMasterRepository = stockMasterRepository;
@@ -98,7 +107,152 @@ public class MarketNewsCollectionService {
     }
 
     public MarketNewsCollectionResult collectConfiguredQueries() {
-        return collect(properties.queries(), properties.display());
+        return collectToQueue(properties.queries(), properties.display());
+    }
+
+    private MarketNewsCollectionResult collectToQueue(List<String> queries, int display) {
+        List<String> effectiveQueries = effectiveQueries(queries);
+        int effectiveDisplay = display <= 0 ? properties.display() : Math.min(display, 100);
+        Counters counters = new Counters();
+        Set<String> seenDuplicateKeys = new HashSet<>();
+        List<MarketNewsEvent> existing = marketNewsEventRepository.findLatest(effectiveDisplay);
+        int outstanding = marketNewsProcessingRepository.countOutstanding();
+        boolean incremental = existing.size() + outstanding >= effectiveDisplay;
+        Instant latestEvent = existing.stream()
+                .map(MarketNewsEvent::publishedAt)
+                .filter(java.util.Objects::nonNull)
+                .max(Comparator.naturalOrder())
+                .orElse(Instant.EPOCH);
+        Instant latestQueued = marketNewsProcessingRepository.findLatestPublishedAt().orElse(Instant.EPOCH);
+        Instant latestKnown = latestEvent.isAfter(latestQueued) ? latestEvent : latestQueued;
+        Instant boundary = latestKnown.equals(Instant.EPOCH)
+                ? latestKnown
+                : latestKnown.minus(INCREMENTAL_COLLECTION_OVERLAP);
+        counters.satisfiedCount = existing.size() + outstanding;
+
+        for (String query : effectiveQueries) {
+            if ((!incremental && counters.satisfiedCount >= effectiveDisplay)
+                    || counters.storedCount >= MAX_QUEUED_MARKET_NEWS_PER_RUN) {
+                break;
+            }
+            queueQuery(query, effectiveDisplay, incremental, boundary, counters, seenDuplicateKeys);
+        }
+        return new MarketNewsCollectionResult(
+                effectiveQueries,
+                counters.collectedCount,
+                counters.storedCount,
+                counters.duplicateCount,
+                List.of(),
+                Instant.now(clock));
+    }
+
+    private void queueQuery(
+            String query,
+            int display,
+            boolean incremental,
+            Instant boundary,
+            Counters counters,
+            Set<String> seenDuplicateKeys) {
+        int searchDisplay = incremental ? NAVER_MARKET_NEWS_MAX_DISPLAY : marketNewsSearchDisplay(display);
+        List<NaverNewsArticle> articles = naverNewsClient.search(query, searchDisplay);
+        counters.collectedCount += articles.size();
+        for (NaverNewsArticle article : articles) {
+            if ((!incremental && counters.satisfiedCount >= display)
+                    || counters.storedCount >= MAX_QUEUED_MARKET_NEWS_PER_RUN) {
+                break;
+            }
+            if (incremental && article.publishedAt() != null && article.publishedAt().isBefore(boundary)) {
+                continue;
+            }
+            if (!isMarketNewsRelevant(query, article)) {
+                continue;
+            }
+            if (!StringUtils.hasText(article.originalUrl())) {
+                continue;
+            }
+            String duplicateKey = sha256(article.originalUrl());
+            if (!seenDuplicateKeys.add(duplicateKey)
+                    || marketNewsEventRepository.findByDuplicateKey(duplicateKey).isPresent()
+                    || marketNewsProcessingRepository.existsByDuplicateKey(duplicateKey)) {
+                counters.duplicateCount++;
+                continue;
+            }
+            MarketNewsProcessingJob job = new MarketNewsProcessingJob(
+                    duplicateKey,
+                    duplicateKey,
+                    query,
+                    article.title(),
+                    article.snippet(),
+                    article.originalUrl(),
+                    article.publishedAt() == null ? clock.instant() : article.publishedAt(),
+                    "PENDING",
+                    0,
+                    null);
+            if (marketNewsProcessingRepository.enqueue(job, clock.instant())) {
+                counters.storedCount++;
+                counters.satisfiedCount++;
+            } else {
+                counters.duplicateCount++;
+            }
+        }
+    }
+
+    public Optional<MarketNewsEvent> processNextQueued() {
+        Instant now = clock.instant();
+        return marketNewsProcessingRepository.claimNext(now, PROCESSING_LEASE)
+                .flatMap(this::processClaimed);
+    }
+
+    private Optional<MarketNewsEvent> processClaimed(MarketNewsProcessingJob job) {
+        try {
+            Optional<MarketNewsEvent> existing = marketNewsEventRepository.findByDuplicateKey(job.duplicateKey());
+            if (existing.filter(this::isDisplayableNews).isPresent()) {
+                MarketNewsEvent event = existing.orElseThrow();
+                marketNewsProcessingRepository.markReady(job, event.newsId(), clock.instant());
+                return Optional.of(event);
+            }
+            MarketNewsEvent event = toEvent(
+                    job.query(),
+                    new NaverNewsArticle(
+                            job.title(), job.snippet(), job.originalUrl(), job.publishedAt()),
+                    job.duplicateKey());
+            if (!isDisplayableNews(event)) {
+                throw new IllegalStateException("Qwen market news output is not publish-ready");
+            }
+            MarketNewsEvent saved = marketNewsEventRepository.save(event);
+            marketNewsProcessingRepository.markReady(job, saved.newsId(), clock.instant());
+            return Optional.of(saved);
+        } catch (IrrelevantMarketNewsArticleException exception) {
+            marketNewsProcessingRepository.markRejected(job, "Irrelevant market news article", clock.instant());
+            return Optional.empty();
+        } catch (RuntimeException exception) {
+            scheduleRetry(job, exception);
+            return Optional.empty();
+        }
+    }
+
+    private void scheduleRetry(MarketNewsProcessingJob job, RuntimeException exception) {
+        Instant now = clock.instant();
+        String reason = exception.getClass().getSimpleName() + ": "
+                + (exception.getMessage() == null ? "" : exception.getMessage());
+        if (ProcessingFailurePolicy.isInfrastructureFailure(exception)) {
+            marketNewsProcessingRepository.deferWithoutAttemptPenalty(
+                    job,
+                    reason,
+                    now.plus(Duration.ofMinutes(ProcessingFailurePolicy.INFRASTRUCTURE_RETRY_MINUTES)),
+                    now);
+            return;
+        }
+        if (job.attemptCount() >= ProcessingFailurePolicy.MAX_CONTENT_ATTEMPTS) {
+            marketNewsProcessingRepository.markDeadLetter(job, reason, now);
+            return;
+        }
+        int retryIndex = Math.max(0, Math.min(job.attemptCount() - 1, RETRY_MINUTES.length - 1));
+        marketNewsProcessingRepository.scheduleRetry(
+                job,
+                reason,
+                now.plus(Duration.ofMinutes(RETRY_MINUTES[retryIndex])),
+                now);
     }
 
     public MarketNewsCollectionResult collect(List<String> queries, int display) {

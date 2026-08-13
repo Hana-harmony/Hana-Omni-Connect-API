@@ -46,16 +46,28 @@ public class SchedulingConfiguration {
         return scheduler;
     }
 
-    @Bean(name = "newsProcessingExecutor")
-    public ThreadPoolTaskExecutor newsProcessingExecutor() {
+    @Bean(name = "marketNewsTaskScheduler")
+    public ThreadPoolTaskScheduler marketNewsTaskScheduler() {
+        ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+        scheduler.setPoolSize(2);
+        scheduler.setThreadNamePrefix("omni-connect-market-news-");
+        scheduler.setWaitForTasksToCompleteOnShutdown(true);
+        scheduler.setAwaitTerminationSeconds(30);
+        // 검색 작업과 영속 큐 처리를 분리하면서 시장뉴스 장애를 다른 주기 작업과 격리한다.
+        scheduler.setRemoveOnCancelPolicy(true);
+        return scheduler;
+    }
+
+    @Bean(name = "qwenProcessingExecutor")
+    public ThreadPoolTaskExecutor qwenProcessingExecutor() {
         ThreadPoolTaskExecutor executor = new ThreadPoolTaskExecutor();
-        executor.setCorePoolSize(2);
-        executor.setMaxPoolSize(2);
+        executor.setCorePoolSize(1);
+        executor.setMaxPoolSize(1);
         executor.setQueueCapacity(0);
-        executor.setThreadNamePrefix("omni-connect-news-processing-");
+        executor.setThreadNamePrefix("omni-connect-qwen-processing-");
         executor.setWaitForTasksToCompleteOnShutdown(true);
         executor.setAwaitTerminationSeconds(60);
-        // Qwen 운영 병렬 슬롯에 맞춰 두 작업만 실행하고 추가 작업은 다음 주기에 다시 시도한다.
+        // Qwen 단일 슬롯에 뉴스·공시·시장뉴스 요청을 직렬화해 모델 OOM을 방지한다.
         executor.initialize();
         return executor;
     }

@@ -17,7 +17,7 @@ public class NewsProcessingScheduler {
 
     public NewsProcessingScheduler(
             NewsProcessingService processingService,
-            @Qualifier("newsProcessingExecutor") TaskExecutor processingExecutor) {
+            @Qualifier("qwenProcessingExecutor") TaskExecutor processingExecutor) {
         this.processingService = processingService;
         this.processingExecutor = processingExecutor;
     }
@@ -27,8 +27,8 @@ public class NewsProcessingScheduler {
         try {
             processingExecutor.execute(this::processSafely);
         } catch (TaskRejectedException exception) {
-            // 두 분석 슬롯이 사용 중이면 영속 큐에 두고 다음 주기에 처리한다.
-            log.debug("News processing workers are busy");
+            // 단일 분석 슬롯이 사용 중이면 영속 큐에 두고 다음 주기에 처리한다.
+            log.debug("Qwen processing worker is busy");
         }
     }
 
