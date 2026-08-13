@@ -24,9 +24,7 @@ class AlertAnalysisPublishingServiceTest {
             Duration.ofSeconds(2),
             Duration.ofMinutes(30),
             Duration.ofSeconds(90),
-            "maintenance-secret",
-            true,
-            5);
+            "maintenance-secret");
     private final AlertAnalysisPublishingService service = new AlertAnalysisPublishingService(
             mock(HannahAiAnalysisClient.class),
             mock(AlertStreamingService.class),
@@ -34,14 +32,21 @@ class AlertAnalysisPublishingServiceTest {
             properties);
 
     @Test
-    void collectionUsesOpenAiOnlyUntilInitialTargetIsFilled() {
+    void collectionUsesOpenAiOnlyWhileAlertStoreIsEmpty() {
         AlertAnalysisPublishRequest request = request("NEWS");
-        when(alertEventRepository.countByPartnerStockAndSourceType("partner", "005930", "NEWS"))
-                .thenReturn(4, 5);
+        when(alertEventRepository.existsAny()).thenReturn(false, true);
 
         assertThat(service.collectionProvider(request))
                 .isEqualTo(HannahAiAnalysisProvider.OPENAI_INITIAL_BACKFILL);
         assertThat(service.collectionProvider(request))
+                .isEqualTo(HannahAiAnalysisProvider.QWEN);
+    }
+
+    @Test
+    void collectionUsesQwenWhenAnyOperationalAlertAlreadyExists() {
+        when(alertEventRepository.existsAny()).thenReturn(true);
+
+        assertThat(service.collectionProvider(request("DISCLOSURE")))
                 .isEqualTo(HannahAiAnalysisProvider.QWEN);
     }
 

@@ -47,6 +47,7 @@ docker compose -f compose.local.yml down
 - 종목별 수집은 OpenDART 공시 검색 결과를 먼저 작업 큐에 등록한다. 한 종목당 최신 20건을 등록하며 `(partner_id, stock_code, original_url)`로 멱등 처리한다. 증분 수집은 완료 이벤트와 대기 작업 중 가장 최근 발행 시각에서 24시간 겹침 구간만 조회한다. 중복 공시는 작업 갱신 시각을 바꾸지 않는다. `document.xml`이 ZIP 대신 `status/message` 오류 envelope를 반환하거나 Qwen이 실패하면 원본·오류·시도 횟수를 보존한 채 backoff 후 재시도한다.
 - 뉴스 증분 수집은 완료 이벤트와 `PENDING`·`PROCESSING`·`RETRY` 작업을 함께 종목별 충족 수로 계산한다. 검색 결과 URL이 작업 큐에 이미 있으면 원문 다운로드와 본문 추출 전에 건너뛴다.
 - 제목, What/Why/Impact, 전체 번역은 `HANNAH_AI_BASE_URL`의 Hannah `/api/v1/alerts/analyze` Qwen 단일 응답만 사용한다. 내부 AI 호출은 `HANNAH_AI_CONNECT_TIMEOUT`, `HANNAH_AI_READ_TIMEOUT`으로 제한한다. 장애, 빈 응답, 한글 잔존, 요약형 전문은 게시하지 않으며 개별 번역 API나 규칙 기반 문장으로 보정하지 않는다.
+- OpenAI 초기 적재는 `alert_event`가 완전히 비어 있는 신규 운영 DB의 최초 분석 요청에만 사용한다. 데이터가 한 건이라도 생성된 뒤에는 종목·출처별 기존 건수와 관계없이 Qwen을 사용한다.
 - 뉴스·공시 작업의 콘텐츠·품질 실패는 1·2·5·10분 backoff로 최대 5회 처리한 뒤 `DEAD_LETTER`로 격리한다. AI 연결, 회로 차단, HTTP 429/5xx 같은 인프라 장애는 시도 횟수를 차감하지 않고 10분 뒤 다시 처리한다. `PROCESSING` lease는 45분 뒤 회수된다.
 - Qwen 처리 thread 이름은 `omni-connect-qwen-processing-`으로 시작한다. 수집 scheduler와 분리된 단일 worker가 뉴스·공시·시장뉴스 큐를 차례로 claim해 특정 큐의 연속 선점을 막는다.
 
