@@ -110,6 +110,14 @@ public class DisclosureProcessingService {
                 .flatMap(this::processClaimed);
     }
 
+    public int countOutstanding(String partnerId, String stockCode) {
+        return processingRepository.countOutstandingByPartnerStock(partnerId, stockCode);
+    }
+
+    public Optional<Instant> findLatestQueuedPublishedAt(String partnerId, String stockCode) {
+        return processingRepository.findLatestPublishedAtByPartnerStock(partnerId, stockCode);
+    }
+
     private Optional<AlertEvent> processClaimed(DisclosureProcessingJob job) {
         Instant now = clock.instant();
         try {

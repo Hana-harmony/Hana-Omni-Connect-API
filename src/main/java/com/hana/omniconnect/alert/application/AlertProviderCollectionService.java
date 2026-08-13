@@ -295,7 +295,9 @@ public class AlertProviderCollectionService {
             List<AlertEvent> events,
             NaverNewsArticle article,
             boolean durableQueue) {
-            if (isAlreadyStored(request.partnerId(), stock.stockCode(), "NEWS", article.originalUrl())) {
+            if (isAlreadyStored(request.partnerId(), stock.stockCode(), "NEWS", article.originalUrl())
+                    || newsProcessingService.isKnownSource(
+                            request.partnerId(), stock.stockCode(), article.originalUrl())) {
                 counters.skippedDuplicateCount++;
                 return PublicationResult.ALREADY_STORED;
             }
@@ -748,11 +750,21 @@ public class AlertProviderCollectionService {
             return;
         }
 
+        int targetDisplay = request.effectiveNewsDisplay();
+        CollectionProgress progress = initialCollectionProgress(
+                request.partnerId(),
+                stock.stockCode(),
+                "DISCLOSURE",
+                targetDisplay,
+                incrementalEnabled);
+        LocalDate effectiveBeginDate = progress.incremental()
+                ? laterDate(beginDate, LocalDate.ofInstant(progress.boundary(), KOREA_ZONE))
+                : beginDate;
         List<OpenDartDisclosure> disclosures;
         try {
             disclosures = Optional.ofNullable(openDartDisclosureClient.search(
                             stock.dartCorpCode(),
-                            beginDate,
+                            effectiveBeginDate,
                             endDate))
                     .orElse(List.of());
         } catch (RestClientException exception) {
@@ -765,13 +777,6 @@ public class AlertProviderCollectionService {
             return;
         }
         counters.collectedDisclosureCount += disclosures.size();
-        int targetDisplay = request.effectiveNewsDisplay();
-        CollectionProgress progress = initialCollectionProgress(
-                request.partnerId(),
-                stock.stockCode(),
-                "DISCLOSURE",
-                targetDisplay,
-                incrementalEnabled);
         int candidateCount = 0;
         int candidateLimit = progress.latestCheckOnly() ? 1 : MAX_DISCLOSURE_CANDIDATES_PER_STOCK;
         for (OpenDartDisclosure disclosure : latestDisclosures(disclosures)) {
@@ -925,20 +930,42 @@ public class AlertProviderCollectionService {
                 partnerId,
                 stockCode,
                 sourceType);
-        if (existingCount >= targetDisplay && incrementalEnabled) {
-            Instant boundary = alertEventRepository.findLatestByPartnerStockAndSourceType(
-                            partnerId,
-                            stockCode,
-                            sourceType)
-                    .map(AlertEvent::publishedAt)
+        int outstandingCount = incrementalEnabled
+                ? outstandingCount(partnerId, stockCode, sourceType)
+                : 0;
+        int satisfiedCount = existingCount + outstandingCount;
+        if (satisfiedCount >= targetDisplay && incrementalEnabled) {
+            Instant boundary = latestKnownPublishedAt(partnerId, stockCode, sourceType)
                     .map(value -> value.minus(INCREMENTAL_COLLECTION_OVERLAP))
                     .orElse(Instant.EPOCH);
-            return new CollectionProgress(existingCount, true, false, boundary);
+            return new CollectionProgress(satisfiedCount, true, false, boundary);
         }
         if (existingCount >= targetDisplay) {
             return new CollectionProgress(Math.max(0, targetDisplay - 1), false, true, Instant.EPOCH);
         }
-        return new CollectionProgress(Math.max(0, existingCount), false, false, Instant.EPOCH);
+        return new CollectionProgress(Math.max(0, satisfiedCount), false, false, Instant.EPOCH);
+    }
+
+    private int outstandingCount(String partnerId, String stockCode, String sourceType) {
+        return "DISCLOSURE".equals(sourceType)
+                ? disclosureProcessingService.countOutstanding(partnerId, stockCode)
+                : newsProcessingService.countOutstanding(partnerId, stockCode);
+    }
+
+    private Optional<Instant> latestKnownPublishedAt(String partnerId, String stockCode, String sourceType) {
+        Optional<Instant> latestEvent = alertEventRepository.findLatestByPartnerStockAndSourceType(
+                        partnerId, stockCode, sourceType)
+                .map(AlertEvent::publishedAt);
+        Optional<Instant> latestQueued = "DISCLOSURE".equals(sourceType)
+                ? disclosureProcessingService.findLatestQueuedPublishedAt(partnerId, stockCode)
+                : newsProcessingService.findLatestQueuedPublishedAt(partnerId, stockCode);
+        return java.util.stream.Stream.of(latestEvent, latestQueued)
+                .flatMap(Optional::stream)
+                .max(Comparator.naturalOrder());
+    }
+
+    private LocalDate laterDate(LocalDate first, LocalDate second) {
+        return first.isAfter(second) ? first : second;
     }
 
     private boolean isBeforeBoundary(Instant publishedAt, Instant boundary) {

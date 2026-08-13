@@ -36,29 +36,6 @@ public class JdbcDisclosureProcessingRepository implements DisclosureProcessingR
     @Override
     @Transactional
     public boolean enqueue(DisclosureProcessingJob job, Instant now) {
-        int updated = jdbcTemplate.update(
-                """
-                UPDATE disclosure_processing_job
-                SET corporation_name = ?,
-                    report_name = ?,
-                    receipt_number = ?,
-                    published_at = ?,
-                    updated_at = ?
-                WHERE partner_id = ?
-                  AND stock_code = ?
-                  AND original_url = ?
-                """,
-                job.corporationName(),
-                job.reportName(),
-                job.receiptNumber(),
-                Timestamp.from(job.publishedAt()),
-                Timestamp.from(now),
-                job.partnerId(),
-                job.stockCode(),
-                job.originalUrl());
-        if (updated > 0) {
-            return false;
-        }
         try {
             jdbcTemplate.update(
                     """
@@ -84,6 +61,41 @@ public class JdbcDisclosureProcessingRepository implements DisclosureProcessingR
             // 여러 수집 인스턴스가 같은 DART 접수번호를 동시에 발견해도 작업은 하나만 유지한다.
             return false;
         }
+    }
+
+    @Override
+    public int countOutstandingByPartnerStock(String partnerId, String stockCode) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM disclosure_processing_job
+                WHERE partner_id = ? AND stock_code = ?
+                  AND status IN ('PENDING', 'PROCESSING', 'RETRY')
+                """,
+                Integer.class,
+                partnerId,
+                stockCode);
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public Optional<Instant> findLatestPublishedAtByPartnerStock(String partnerId, String stockCode) {
+        return jdbcTemplate.query(
+                        """
+                        SELECT MAX(published_at) AS published_at
+                        FROM disclosure_processing_job
+                        WHERE partner_id = ? AND stock_code = ?
+                          AND status IN ('PENDING', 'PROCESSING', 'RETRY', 'READY')
+                        """,
+                        (resultSet, rowNum) -> {
+                            Timestamp timestamp = resultSet.getTimestamp("published_at");
+                            return timestamp == null ? null : timestamp.toInstant();
+                        },
+                        partnerId,
+                        stockCode)
+                .stream()
+                .filter(java.util.Objects::nonNull)
+                .findFirst();
     }
 
     @Override

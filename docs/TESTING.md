@@ -85,6 +85,7 @@ docker compose -f compose.local.yml up -d
 - 알림 제목·What/Why/Impact·전문이 Hannah Qwen 단일 분석 응답에서 함께 오고, 하나라도 실패하면 게시하지 않는 계약 검증
 - OpenDART 검색 결과의 멱등 작업 등록, 원문 선영속, lease 만료 회수, 콘텐츠 실패 최대 5회 후 `DEAD_LETTER` 격리, 인프라 장애의 시도 횟수 비차감, 완료 이벤트 승격 검증
 - Qwen 실패 후 원문을 다시 다운로드하지 않고 저장된 작업에서 재시도하는 계약 검증
+- 대기 중인 뉴스 URL의 원문 재다운로드 차단, 완료·대기 작업 통합 watermark, OpenDART 24시간 증분 겹침 구간, 중복 공시의 작업 시각 불변 계약
 - Hannah-Montana-AI 분석 클라이언트 계약
 - 외부 provider 공통 timeout 설정 기본값
 - 외부 provider 재시도, circuit open, 비네트워크 예외 no-retry 정책

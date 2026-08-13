@@ -43,7 +43,8 @@ docker compose -f compose.local.yml down
 - OpenDART 검색 결과는 원문·AI 처리와 분리해 `disclosure_processing_job`에 먼저 저장한다. worker가 `rcept_no` document 원문을 내려받으면 Qwen 호출 전에 원문·hash·라이선스 정책을 영속화한다. 수 MB가 될 수 있는 투자설명서·증권신고서는 작업 테이블에 공식 원본을 보존하고, 공개 피드용 Qwen 입력은 1,200자 excerpt와 공식 DART 전문 URL로 제한한다.
 - 신규 여부는 URL TTL만으로 판단하지 않는다. `(partner_id, stock_code, source_type, original_url)` DB unique identity와 Redis 실행 중 lock을 함께 사용하고, canonical URL, normalized title, content hash, Hannah duplicate key, 시간창 기반 cluster key를 추가 중복 판정에 사용한다.
 - 종목 뉴스와 시장뉴스는 Hannah `FULL` 분석으로 영문 제목, What/Why/Impact, 전문 번역과 품질 검증을 완료한 이벤트만 저장·발행한다. 공시는 별도 영속 worker가 같은 완료 조건을 충족할 때만 `alert_event`로 승격한다. 상세 GET은 번역을 시작하거나 대기하지 않는다.
-- 종목별 수집은 OpenDART 공시 검색 결과를 먼저 작업 큐에 등록한다. 한 종목당 최신 20건을 등록하며 `(partner_id, stock_code, original_url)`로 멱등 처리한다. `document.xml`이 ZIP 대신 `status/message` 오류 envelope를 반환하거나 Qwen이 실패하면 원본·오류·시도 횟수를 보존한 채 backoff 후 재시도한다.
+- 종목별 수집은 OpenDART 공시 검색 결과를 먼저 작업 큐에 등록한다. 한 종목당 최신 20건을 등록하며 `(partner_id, stock_code, original_url)`로 멱등 처리한다. 증분 수집은 완료 이벤트와 대기 작업 중 가장 최근 발행 시각에서 24시간 겹침 구간만 조회한다. 중복 공시는 작업 갱신 시각을 바꾸지 않는다. `document.xml`이 ZIP 대신 `status/message` 오류 envelope를 반환하거나 Qwen이 실패하면 원본·오류·시도 횟수를 보존한 채 backoff 후 재시도한다.
+- 뉴스 증분 수집은 완료 이벤트와 `PENDING`·`PROCESSING`·`RETRY` 작업을 함께 종목별 충족 수로 계산한다. 검색 결과 URL이 작업 큐에 이미 있으면 원문 다운로드와 본문 추출 전에 건너뛴다.
 - 제목, What/Why/Impact, 전체 번역은 `HANNAH_AI_BASE_URL`의 Hannah `/api/v1/alerts/analyze` Qwen 단일 응답만 사용한다. 내부 AI 호출은 `HANNAH_AI_CONNECT_TIMEOUT`, `HANNAH_AI_READ_TIMEOUT`으로 제한한다. 장애, 빈 응답, 한글 잔존, 요약형 전문은 게시하지 않으며 개별 번역 API나 규칙 기반 문장으로 보정하지 않는다.
 - 뉴스·공시 작업의 콘텐츠·품질 실패는 1·2·5·10분 backoff로 최대 5회 처리한 뒤 `DEAD_LETTER`로 격리한다. AI 연결, 회로 차단, HTTP 429/5xx 같은 인프라 장애는 시도 횟수를 차감하지 않고 10분 뒤 다시 처리한다. `PROCESSING` lease는 45분 뒤 회수된다.
 - 공시 worker thread 이름은 `omni-connect-disclosure-`로 시작한다. 공용 `omni-connect-scheduler-`가 뉴스·시세 수집으로 점유돼도 공시 큐는 독립적으로 claim한다.

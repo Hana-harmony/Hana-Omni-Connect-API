@@ -89,6 +89,19 @@ public class NewsProcessingService {
         return processingRepository.claimNext(now, PROCESSING_LEASE).flatMap(this::processClaimed);
     }
 
+    public boolean isKnownSource(String partnerId, String stockCode, String originalUrl) {
+        return StringUtils.hasText(originalUrl)
+                && processingRepository.existsBySourceIdentity(partnerId, stockCode, originalUrl);
+    }
+
+    public int countOutstanding(String partnerId, String stockCode) {
+        return processingRepository.countOutstandingByPartnerStock(partnerId, stockCode);
+    }
+
+    public Optional<Instant> findLatestQueuedPublishedAt(String partnerId, String stockCode) {
+        return processingRepository.findLatestPublishedAtByPartnerStock(partnerId, stockCode);
+    }
+
     private Optional<AlertEvent> processClaimed(NewsProcessingJob job) {
         try {
             Optional<AlertEvent> existing = alertEventRepository.findBySourceIdentity(

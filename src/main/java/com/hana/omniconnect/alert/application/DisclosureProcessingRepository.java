@@ -8,6 +8,10 @@ public interface DisclosureProcessingRepository {
 
     boolean enqueue(DisclosureProcessingJob job, Instant now);
 
+    int countOutstandingByPartnerStock(String partnerId, String stockCode);
+
+    Optional<Instant> findLatestPublishedAtByPartnerStock(String partnerId, String stockCode);
+
     Optional<DisclosureProcessingJob> claimNext(Instant now, Duration leaseDuration);
 
     void saveSourceDocument(

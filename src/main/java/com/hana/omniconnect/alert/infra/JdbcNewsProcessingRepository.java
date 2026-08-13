@@ -34,6 +34,56 @@ public class JdbcNewsProcessingRepository implements NewsProcessingRepository {
     }
 
     @Override
+    public boolean existsBySourceIdentity(String partnerId, String stockCode, String originalUrl) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM news_processing_job
+                WHERE partner_id = ? AND stock_code = ? AND original_url = ?
+                """,
+                Integer.class,
+                partnerId,
+                stockCode,
+                originalUrl);
+        return count != null && count > 0;
+    }
+
+    @Override
+    public int countOutstandingByPartnerStock(String partnerId, String stockCode) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM news_processing_job
+                WHERE partner_id = ? AND stock_code = ?
+                  AND status IN ('PENDING', 'PROCESSING', 'RETRY')
+                """,
+                Integer.class,
+                partnerId,
+                stockCode);
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public Optional<Instant> findLatestPublishedAtByPartnerStock(String partnerId, String stockCode) {
+        return jdbcTemplate.query(
+                        """
+                        SELECT MAX(published_at) AS published_at
+                        FROM news_processing_job
+                        WHERE partner_id = ? AND stock_code = ?
+                          AND status IN ('PENDING', 'PROCESSING', 'RETRY', 'READY')
+                        """,
+                        (resultSet, rowNum) -> {
+                            Timestamp timestamp = resultSet.getTimestamp("published_at");
+                            return timestamp == null ? null : timestamp.toInstant();
+                        },
+                        partnerId,
+                        stockCode)
+                .stream()
+                .filter(java.util.Objects::nonNull)
+                .findFirst();
+    }
+
+    @Override
     @Transactional
     public boolean enqueue(NewsProcessingJob job, Instant now) {
         try {
