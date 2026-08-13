@@ -188,6 +188,13 @@ public class JdbcAlertEventRepository implements AlertEventRepository {
     }
 
     @Override
+    public boolean existsAny() {
+        return Boolean.TRUE.equals(jdbcTemplate.queryForObject(
+                "SELECT EXISTS (SELECT 1 FROM alert_event)",
+                Boolean.class));
+    }
+
+    @Override
     public int countByPartnerStockAndSourceType(
             String partnerId,
             String stockCode,

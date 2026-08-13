@@ -24,6 +24,8 @@ public interface AlertEventRepository {
             String sourceType,
             String duplicateKey);
 
+    boolean existsAny();
+
     int countByPartnerStockAndSourceType(
             String partnerId,
             String stockCode,

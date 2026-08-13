@@ -2,9 +2,6 @@ package com.hana.omniconnect.marketnews.application;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.core.task.TaskExecutor;
-import org.springframework.core.task.TaskRejectedException;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
@@ -17,15 +14,12 @@ public class MarketNewsCollectionScheduler {
 
     private final MarketNewsCollectionService marketNewsCollectionService;
     private final MarketNewsCollectionProperties properties;
-    private final TaskExecutor processingExecutor;
 
     public MarketNewsCollectionScheduler(
             MarketNewsCollectionService marketNewsCollectionService,
-            MarketNewsCollectionProperties properties,
-            @Qualifier("qwenProcessingExecutor") TaskExecutor processingExecutor) {
+            MarketNewsCollectionProperties properties) {
         this.marketNewsCollectionService = marketNewsCollectionService;
         this.properties = properties;
-        this.processingExecutor = processingExecutor;
     }
 
     @Scheduled(
@@ -44,26 +38,4 @@ public class MarketNewsCollectionScheduler {
         }
     }
 
-    @Scheduled(
-            fixedDelay = 5_000,
-            initialDelay = 30_000,
-            scheduler = "marketNewsTaskScheduler")
-    public void processMarketNews() {
-        if (!properties.enabled()) {
-            return;
-        }
-        try {
-            processingExecutor.execute(this::processSafely);
-        } catch (TaskRejectedException exception) {
-            log.debug("Qwen processing worker is busy");
-        }
-    }
-
-    private void processSafely() {
-        try {
-            marketNewsCollectionService.processNextQueued();
-        } catch (RuntimeException exception) {
-            log.warn("Scheduled market news processing failed", exception);
-        }
-    }
 }
