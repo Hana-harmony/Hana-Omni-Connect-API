@@ -17,6 +17,7 @@ import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
+import org.springframework.web.client.ResourceAccessException;
 
 import com.hana.omniconnect.alert.api.AlertAnalysisPublishRequest;
 import com.hana.omniconnect.alert.api.AlertPublishRequest;
@@ -116,6 +117,37 @@ class DisclosureProcessingServiceTest {
         verify(processingRepository).markReady(job, "existing-alert", NOW);
         verify(openDartDisclosureClient, never()).fetchDocumentContent(any());
         verify(publishingService, never()).analyzeForCollection(any());
+    }
+
+    @Test
+    void movesRepeatedDisclosureQualityFailureToDeadLetter() {
+        DisclosureProcessingJob job = claimedJob("보존된 DART 공시 원문입니다.", 5);
+        when(processingRepository.claimNext(NOW, Duration.ofMinutes(45))).thenReturn(Optional.of(job));
+        when(stockMasterRepository.findByCode(job.stockCode())).thenReturn(Optional.of(stock()));
+        when(publishingService.analyzeForCollection(any()))
+                .thenThrow(new IllegalStateException("Qwen quality gate failed"));
+
+        assertThat(processingService.processNext()).isEmpty();
+
+        verify(processingRepository).markDeadLetter(
+                job, "IllegalStateException: Qwen quality gate failed", NOW);
+    }
+
+    @Test
+    void defersDisclosureInfrastructureFailureWithoutConsumingAttempt() {
+        DisclosureProcessingJob job = claimedJob("보존된 DART 공시 원문입니다.", 5);
+        when(processingRepository.claimNext(NOW, Duration.ofMinutes(45))).thenReturn(Optional.of(job));
+        when(stockMasterRepository.findByCode(job.stockCode())).thenReturn(Optional.of(stock()));
+        when(publishingService.analyzeForCollection(any()))
+                .thenThrow(new ResourceAccessException("Qwen connection timed out"));
+
+        assertThat(processingService.processNext()).isEmpty();
+
+        verify(processingRepository).deferWithoutAttemptPenalty(
+                job,
+                "ResourceAccessException: Qwen connection timed out",
+                NOW.plus(Duration.ofMinutes(10)),
+                NOW);
     }
 
     private DisclosureProcessingJob claimedJob(String sourceContent, int attemptCount) {

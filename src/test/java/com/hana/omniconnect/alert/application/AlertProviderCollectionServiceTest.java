@@ -14,6 +14,7 @@ import static org.mockito.Mockito.when;
 
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneId;
 import java.util.List;
 import java.util.Optional;
@@ -229,6 +230,50 @@ class AlertProviderCollectionServiceTest {
         verify(originalArticleClient).fetch(second.originalUrl());
         verify(newsProcessingService, times(2))
                 .enqueue(any(), eq(stock), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void skipsOriginalArticleFetchWhenNewsIsAlreadyQueued() {
+        StockSummary stock = new StockSummary(
+                "005930", "삼성전자", "Samsung Electronics", "KOSPI", "KR7005930003", null);
+        NaverNewsArticle article = new NaverNewsArticle(
+                "삼성전자, 신규 HBM 공급 계약",
+                "삼성전자 주가와 신규 공급 계약 기사입니다.",
+                "https://news.example.com/already-queued",
+                Instant.parse("2026-07-05T02:00:00Z"));
+        when(stockMasterRepository.findByCode("005930")).thenReturn(Optional.of(stock));
+        when(naverNewsClient.search(eq("삼성전자"), anyInt())).thenReturn(List.of(article));
+        when(newsProcessingService.countOutstanding("local-dev", "005930")).thenReturn(5);
+        when(newsProcessingService.findLatestQueuedPublishedAt("local-dev", "005930"))
+                .thenReturn(Optional.of(article.publishedAt()));
+        when(newsProcessingService.isKnownSource(
+                "local-dev", "005930", article.originalUrl())).thenReturn(true);
+
+        collectionService.collectIncrementalAnalyzeAndPublish(new AlertCollectPublishRequest(
+                "local-dev", List.of("005930"), 5, 1));
+
+        verify(originalArticleClient, never()).fetch(article.originalUrl());
+        verify(newsProcessingService, never())
+                .enqueue(any(), any(), any(), any(), any(), any(), any(), any(), any(), any(), any());
+    }
+
+    @Test
+    void narrowsIncrementalDisclosureSearchToLatestKnownOverlap() {
+        StockSummary stock = new StockSummary(
+                "005930", "삼성전자", "Samsung Electronics", "KOSPI", "KR7005930003", "00126380");
+        Instant latestQueued = Instant.parse("2026-07-05T02:00:00Z");
+        when(stockMasterRepository.findByCode("005930")).thenReturn(Optional.of(stock));
+        when(disclosureProcessingService.countOutstanding("local-dev", "005930")).thenReturn(5);
+        when(disclosureProcessingService.findLatestQueuedPublishedAt("local-dev", "005930"))
+                .thenReturn(Optional.of(latestQueued));
+        when(openDartDisclosureClient.search(eq("00126380"), any(), any())).thenReturn(List.of());
+        when(naverNewsClient.search(any(), anyInt())).thenReturn(List.of());
+
+        collectionService.collectIncrementalAnalyzeAndPublish(new AlertCollectPublishRequest(
+                "local-dev", List.of("005930"), 5, 365));
+
+        verify(openDartDisclosureClient).search(
+                "00126380", LocalDate.of(2026, 7, 4), LocalDate.of(2026, 7, 6));
     }
 
     @Test

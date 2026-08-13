@@ -47,6 +47,12 @@ class JdbcNewsProcessingRepositoryTest {
         assertThat(first.stockCode()).isEqualTo("005930");
         assertThat(second.stockCode()).isEqualTo("030200");
         assertThat(first.leaseToken()).isNotBlank();
+        assertThat(repository.existsBySourceIdentity(
+                "omni-connect-default-universe", "005930", "https://news.example.com/job-a1")).isTrue();
+        assertThat(repository.countOutstandingByPartnerStock(
+                "omni-connect-default-universe", "005930")).isEqualTo(2);
+        assertThat(repository.findLatestPublishedAtByPartnerStock(
+                "omni-connect-default-universe", "005930")).contains(NOW.minusSeconds(10));
     }
 
     private NewsProcessingJob pendingJob(String jobId, String stockCode, Instant publishedAt) {
