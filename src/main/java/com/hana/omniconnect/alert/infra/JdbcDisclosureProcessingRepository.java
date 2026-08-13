@@ -201,6 +201,11 @@ public class JdbcDisclosureProcessingRepository implements DisclosureProcessingR
     }
 
     @Override
+    public void markDeadLetter(DisclosureProcessingJob job, String reason, Instant now) {
+        finish(job, "DEAD_LETTER", null, reason, now);
+    }
+
+    @Override
     public void scheduleRetry(DisclosureProcessingJob job, String reason, Instant nextAttemptAt, Instant now) {
         jdbcTemplate.update(
                 """
@@ -210,6 +215,33 @@ public class JdbcDisclosureProcessingRepository implements DisclosureProcessingR
                     lease_token = NULL,
                     lease_until = NULL,
                     last_error = ?,
+                    updated_at = ?
+                WHERE job_id = ?
+                  AND status = 'PROCESSING'
+                  AND lease_token = ?
+                """,
+                Timestamp.from(nextAttemptAt),
+                truncate(reason),
+                Timestamp.from(now),
+                job.jobId(),
+                job.leaseToken());
+    }
+
+    @Override
+    public void deferWithoutAttemptPenalty(
+            DisclosureProcessingJob job,
+            String reason,
+            Instant nextAttemptAt,
+            Instant now) {
+        jdbcTemplate.update(
+                """
+                UPDATE disclosure_processing_job
+                SET status = 'RETRY',
+                    next_attempt_at = ?,
+                    lease_token = NULL,
+                    lease_until = NULL,
+                    last_error = ?,
+                    attempt_count = GREATEST(attempt_count - 1, 0),
                     updated_at = ?
                 WHERE job_id = ?
                   AND status = 'PROCESSING'

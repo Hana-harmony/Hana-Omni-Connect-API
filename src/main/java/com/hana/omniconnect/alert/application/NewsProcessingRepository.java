@@ -14,5 +14,9 @@ public interface NewsProcessingRepository {
 
     void markRejected(NewsProcessingJob job, String reason, Instant now);
 
+    void markDeadLetter(NewsProcessingJob job, String reason, Instant now);
+
     void scheduleRetry(NewsProcessingJob job, String reason, Instant nextAttemptAt, Instant now);
+
+    void deferWithoutAttemptPenalty(NewsProcessingJob job, String reason, Instant nextAttemptAt, Instant now);
 }

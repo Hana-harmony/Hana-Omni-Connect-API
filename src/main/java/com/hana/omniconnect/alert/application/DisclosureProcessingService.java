@@ -208,9 +208,28 @@ public class DisclosureProcessingService {
 
     private void scheduleRetry(DisclosureProcessingJob job, RuntimeException exception) {
         Instant now = clock.instant();
+        String reason = exception.getClass().getSimpleName() + ": " + textOrEmpty(exception.getMessage());
+        if (ProcessingFailurePolicy.isInfrastructureFailure(exception)) {
+            processingRepository.deferWithoutAttemptPenalty(
+                    job,
+                    reason,
+                    now.plus(Duration.ofMinutes(ProcessingFailurePolicy.INFRASTRUCTURE_RETRY_MINUTES)),
+                    now);
+            log.warn(
+                    "OpenDART disclosure processing deferred after infrastructure failure: stockCode={}, receiptNumber={}, retryMinutes={}, reason={}",
+                    job.stockCode(), job.receiptNumber(),
+                    ProcessingFailurePolicy.INFRASTRUCTURE_RETRY_MINUTES, reason);
+            return;
+        }
+        if (job.attemptCount() >= ProcessingFailurePolicy.MAX_CONTENT_ATTEMPTS) {
+            processingRepository.markDeadLetter(job, reason, now);
+            log.error(
+                    "OpenDART disclosure moved to dead letter: stockCode={}, receiptNumber={}, attempt={}, reason={}",
+                    job.stockCode(), job.receiptNumber(), job.attemptCount(), reason);
+            return;
+        }
         int retryIndex = Math.max(0, Math.min(job.attemptCount() - 1, RETRY_MINUTES.length - 1));
         long delayMinutes = RETRY_MINUTES[retryIndex];
-        String reason = exception.getClass().getSimpleName() + ": " + textOrEmpty(exception.getMessage());
         processingRepository.scheduleRetry(job, reason, now.plus(Duration.ofMinutes(delayMinutes)), now);
         log.warn(
                 "OpenDART disclosure processing deferred: stockCode={}, receiptNumber={}, attempt={}, retryMinutes={}, reason={}",

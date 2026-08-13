@@ -134,10 +134,28 @@ public class NewsProcessingService {
     }
 
     private void scheduleRetry(NewsProcessingJob job, RuntimeException exception) {
-        int retryIndex = Math.max(0, Math.min(job.attemptCount() - 1, RETRY_MINUTES.length - 1));
-        long delayMinutes = RETRY_MINUTES[retryIndex];
         String reason = exception.getClass().getSimpleName() + ": " + textOrEmpty(exception.getMessage());
         Instant now = clock.instant();
+        if (ProcessingFailurePolicy.isInfrastructureFailure(exception)) {
+            processingRepository.deferWithoutAttemptPenalty(
+                    job,
+                    reason,
+                    now.plus(Duration.ofMinutes(ProcessingFailurePolicy.INFRASTRUCTURE_RETRY_MINUTES)),
+                    now);
+            log.warn(
+                    "Stock news processing deferred after infrastructure failure: stockCode={}, retryMinutes={}, reason={}",
+                    job.stockCode(), ProcessingFailurePolicy.INFRASTRUCTURE_RETRY_MINUTES, reason);
+            return;
+        }
+        if (job.attemptCount() >= ProcessingFailurePolicy.MAX_CONTENT_ATTEMPTS) {
+            processingRepository.markDeadLetter(job, reason, now);
+            log.error(
+                    "Stock news moved to dead letter: stockCode={}, attempt={}, reason={}",
+                    job.stockCode(), job.attemptCount(), reason);
+            return;
+        }
+        int retryIndex = Math.max(0, Math.min(job.attemptCount() - 1, RETRY_MINUTES.length - 1));
+        long delayMinutes = RETRY_MINUTES[retryIndex];
         processingRepository.scheduleRetry(job, reason, now.plus(Duration.ofMinutes(delayMinutes)), now);
         log.warn(
                 "Stock news processing deferred: stockCode={}, attempt={}, retryMinutes={}, reason={}",

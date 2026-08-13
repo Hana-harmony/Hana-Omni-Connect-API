@@ -14,6 +14,7 @@ import java.time.ZoneOffset;
 import java.util.Optional;
 
 import org.junit.jupiter.api.Test;
+import org.springframework.web.client.ResourceAccessException;
 
 import com.hana.omniconnect.alert.api.AlertPublishRequest;
 import com.hana.omniconnect.alert.domain.AlertEvent;
@@ -65,6 +66,38 @@ class NewsProcessingServiceTest {
         verify(repository).scheduleRetry(
                 eq(job), eq("IllegalStateException: Qwen unavailable"),
                 eq(NOW.plus(Duration.ofMinutes(1))), eq(NOW));
+    }
+
+    @Test
+    void movesRepeatedContentFailureToDeadLetter() {
+        NewsProcessingJob job = claimedJob(5);
+        when(repository.claimNext(NOW, Duration.ofMinutes(45))).thenReturn(Optional.of(job));
+        when(stockRepository.findByCode(job.stockCode())).thenReturn(Optional.of(new StockSummary(
+                "030200", "KT", "KT", "KOSPI", "KR7030200000", "00190321")));
+        when(publishingService.analyzeForCollection(any()))
+                .thenThrow(new IllegalStateException("Qwen quality gate failed"));
+
+        assertThat(service.processNext()).isEmpty();
+
+        verify(repository).markDeadLetter(job, "IllegalStateException: Qwen quality gate failed", NOW);
+    }
+
+    @Test
+    void defersInfrastructureFailureWithoutConsumingAttempt() {
+        NewsProcessingJob job = claimedJob(5);
+        when(repository.claimNext(NOW, Duration.ofMinutes(45))).thenReturn(Optional.of(job));
+        when(stockRepository.findByCode(job.stockCode())).thenReturn(Optional.of(new StockSummary(
+                "030200", "KT", "KT", "KOSPI", "KR7030200000", "00190321")));
+        when(publishingService.analyzeForCollection(any()))
+                .thenThrow(new ResourceAccessException("Qwen connection timed out"));
+
+        assertThat(service.processNext()).isEmpty();
+
+        verify(repository).deferWithoutAttemptPenalty(
+                job,
+                "ResourceAccessException: Qwen connection timed out",
+                NOW.plus(Duration.ofMinutes(10)),
+                NOW);
     }
 
     private NewsProcessingJob claimedJob(int attemptCount) {

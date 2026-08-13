@@ -21,5 +21,13 @@ public interface DisclosureProcessingRepository {
 
     void markRejected(DisclosureProcessingJob job, String reason, Instant now);
 
+    void markDeadLetter(DisclosureProcessingJob job, String reason, Instant now);
+
     void scheduleRetry(DisclosureProcessingJob job, String reason, Instant nextAttemptAt, Instant now);
+
+    void deferWithoutAttemptPenalty(
+            DisclosureProcessingJob job,
+            String reason,
+            Instant nextAttemptAt,
+            Instant now);
 }
