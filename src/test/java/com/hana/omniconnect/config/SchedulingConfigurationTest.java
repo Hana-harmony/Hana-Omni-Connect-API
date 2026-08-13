@@ -25,13 +25,21 @@ class SchedulingConfigurationTest {
     }
 
     @Test
-    void createsTwoBoundedNewsProcessingWorkers() {
-        ThreadPoolTaskExecutor executor = new SchedulingConfiguration().newsProcessingExecutor();
+    void createsSingleBoundedQwenProcessingWorker() {
+        ThreadPoolTaskExecutor executor = new SchedulingConfiguration().qwenProcessingExecutor();
 
-        assertThat(executor.getCorePoolSize()).isEqualTo(2);
-        assertThat(executor.getMaxPoolSize()).isEqualTo(2);
-        assertThat(executor.getThreadNamePrefix()).isEqualTo("omni-connect-news-processing-");
+        assertThat(executor.getCorePoolSize()).isEqualTo(1);
+        assertThat(executor.getMaxPoolSize()).isEqualTo(1);
+        assertThat(executor.getThreadNamePrefix()).isEqualTo("omni-connect-qwen-processing-");
         executor.shutdown();
+    }
+
+    @Test
+    void createsDedicatedMarketNewsScheduler() {
+        ThreadPoolTaskScheduler scheduler = new SchedulingConfiguration().marketNewsTaskScheduler();
+
+        assertThat(scheduler.getPoolSize()).isEqualTo(2);
+        assertThat(scheduler.getThreadNamePrefix()).isEqualTo("omni-connect-market-news-");
     }
 
     @Test

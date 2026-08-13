@@ -39,7 +39,16 @@ class JdbcDisclosureProcessingRepositoryTest {
         DisclosureProcessingJob pending = pendingJob();
 
         assertThat(repository.enqueue(pending, NOW)).isTrue();
+        Instant firstUpdatedAt = jdbcTemplate.queryForObject(
+                "SELECT updated_at FROM disclosure_processing_job WHERE job_id = ?",
+                (resultSet, rowNum) -> resultSet.getTimestamp("updated_at").toInstant(),
+                pending.jobId());
         assertThat(repository.enqueue(pending, NOW.plusSeconds(1))).isFalse();
+        Instant duplicateUpdatedAt = jdbcTemplate.queryForObject(
+                "SELECT updated_at FROM disclosure_processing_job WHERE job_id = ?",
+                (resultSet, rowNum) -> resultSet.getTimestamp("updated_at").toInstant(),
+                pending.jobId());
+        assertThat(duplicateUpdatedAt).isEqualTo(firstUpdatedAt);
 
         DisclosureProcessingJob firstClaim = repository
                 .claimNext(NOW, Duration.ofMinutes(45))
@@ -74,6 +83,10 @@ class JdbcDisclosureProcessingRepositoryTest {
 
         assertThat(first.stockCode()).isEqualTo("005930");
         assertThat(second.stockCode()).isEqualTo("030200");
+        assertThat(repository.countOutstandingByPartnerStock(
+                "omni-connect-default-universe", "005930")).isEqualTo(2);
+        assertThat(repository.findLatestPublishedAtByPartnerStock(
+                "omni-connect-default-universe", "005930")).contains(NOW.minusSeconds(10));
     }
 
     private DisclosureProcessingJob pendingJob() {

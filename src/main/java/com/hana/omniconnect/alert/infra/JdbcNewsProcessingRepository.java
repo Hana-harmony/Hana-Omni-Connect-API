@@ -34,6 +34,56 @@ public class JdbcNewsProcessingRepository implements NewsProcessingRepository {
     }
 
     @Override
+    public boolean existsBySourceIdentity(String partnerId, String stockCode, String originalUrl) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM news_processing_job
+                WHERE partner_id = ? AND stock_code = ? AND original_url = ?
+                """,
+                Integer.class,
+                partnerId,
+                stockCode,
+                originalUrl);
+        return count != null && count > 0;
+    }
+
+    @Override
+    public int countOutstandingByPartnerStock(String partnerId, String stockCode) {
+        Integer count = jdbcTemplate.queryForObject(
+                """
+                SELECT COUNT(*)
+                FROM news_processing_job
+                WHERE partner_id = ? AND stock_code = ?
+                  AND status IN ('PENDING', 'PROCESSING', 'RETRY')
+                """,
+                Integer.class,
+                partnerId,
+                stockCode);
+        return count == null ? 0 : count;
+    }
+
+    @Override
+    public Optional<Instant> findLatestPublishedAtByPartnerStock(String partnerId, String stockCode) {
+        return jdbcTemplate.query(
+                        """
+                        SELECT MAX(published_at) AS published_at
+                        FROM news_processing_job
+                        WHERE partner_id = ? AND stock_code = ?
+                          AND status IN ('PENDING', 'PROCESSING', 'RETRY', 'READY')
+                        """,
+                        (resultSet, rowNum) -> {
+                            Timestamp timestamp = resultSet.getTimestamp("published_at");
+                            return timestamp == null ? null : timestamp.toInstant();
+                        },
+                        partnerId,
+                        stockCode)
+                .stream()
+                .filter(java.util.Objects::nonNull)
+                .findFirst();
+    }
+
+    @Override
     @Transactional
     public boolean enqueue(NewsProcessingJob job, Instant now) {
         try {
@@ -133,12 +183,35 @@ public class JdbcNewsProcessingRepository implements NewsProcessingRepository {
     }
 
     @Override
+    public void markDeadLetter(NewsProcessingJob job, String reason, Instant now) {
+        finish(job, "DEAD_LETTER", null, reason, now);
+    }
+
+    @Override
     public void scheduleRetry(NewsProcessingJob job, String reason, Instant nextAttemptAt, Instant now) {
         jdbcTemplate.update(
                 """
                 UPDATE news_processing_job
                 SET status = 'RETRY', next_attempt_at = ?, lease_token = NULL,
                     lease_until = NULL, last_error = ?, updated_at = ?
+                WHERE job_id = ? AND status = 'PROCESSING' AND lease_token = ?
+                """,
+                Timestamp.from(nextAttemptAt), truncate(reason), Timestamp.from(now),
+                job.jobId(), job.leaseToken());
+    }
+
+    @Override
+    public void deferWithoutAttemptPenalty(
+            NewsProcessingJob job,
+            String reason,
+            Instant nextAttemptAt,
+            Instant now) {
+        jdbcTemplate.update(
+                """
+                UPDATE news_processing_job
+                SET status = 'RETRY', next_attempt_at = ?, lease_token = NULL,
+                    lease_until = NULL, last_error = ?,
+                    attempt_count = GREATEST(attempt_count - 1, 0), updated_at = ?
                 WHERE job_id = ? AND status = 'PROCESSING' AND lease_token = ?
                 """,
                 Timestamp.from(nextAttemptAt), truncate(reason), Timestamp.from(now),
