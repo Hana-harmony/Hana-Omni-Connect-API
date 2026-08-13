@@ -195,8 +195,7 @@ public class AlertAnalysisPublishingService {
     }
 
     HannahAiAnalysisProvider collectionProvider(AlertAnalysisPublishRequest request) {
-        if (!hannahAiProperties.initialBackfillEnabled()
-                || request.stockUniverse() == null
+        if (request.stockUniverse() == null
                 || request.stockUniverse().size() != 1) {
             return HannahAiAnalysisProvider.QWEN;
         }
@@ -204,17 +203,11 @@ public class AlertAnalysisPublishingService {
         if (!sourceType.equals("NEWS") && !sourceType.equals("DISCLOSURE")) {
             return HannahAiAnalysisProvider.QWEN;
         }
-        String stockCode = request.stockUniverse().get(0).stockCode();
-        int existingCount = alertEventRepository.countByPartnerStockAndSourceType(
-                request.partnerId(), stockCode, sourceType);
-        int targetCount = hannahAiProperties.initialBackfillTargetPerSource();
-        if (existingCount < targetCount) {
+        if (!alertEventRepository.existsAny()) {
             log.info(
-                    "초기 데이터 확보용 OpenAI 분석 선택: sourceType={}, stockCode={}, existingCount={}, targetCount={}",
+                    "빈 운영 데이터 초기화용 OpenAI 분석 선택: sourceType={}, stockCode={}",
                     sourceType,
-                    stockCode,
-                    existingCount,
-                    targetCount);
+                    request.stockUniverse().get(0).stockCode());
             return HannahAiAnalysisProvider.OPENAI_INITIAL_BACKFILL;
         }
         return HannahAiAnalysisProvider.QWEN;
